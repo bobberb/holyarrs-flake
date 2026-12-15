@@ -218,6 +218,18 @@ in
         machine.succeed("printf 'version: 1\\n' > /srv/import/extra.yaml && chown holyarrs /srv/import/extra.yaml")
         out = machine.succeed("cd /srv/import && holyarrs-cli check-config -file extra.yaml 2>&1")
         assert "check-config: the file reads well" in out, out
+        # $NAME in an argument stays as typed: systemd does not fill it in
+        # from the environment file.
+        status, out = machine.execute("cd /tmp && holyarrs-cli check-config -file '$PROWLARR_KEY' 2>&1")
+        assert status != 0 and "$PROWLARR_KEY" in out and "0123456789abcdef" not in out, out
+        # A folder the service user cannot enter is named, not a silent 200.
+        status, out = machine.execute("cd /root && holyarrs-cli doctor 2>&1")
+        assert status == 1 and "cannot enter /root" in out, out
+        # A TERM to the wrapper stops its unit at once.
+        machine.succeed("cd /tmp && (sleep 100 | holyarrs-cli reset-owner >/dev/null 2>&1 & echo $! > /tmp/cli.pid)")
+        machine.wait_until_succeeds("systemctl list-units --no-legend 'holyarrs-cli-*' | grep -q running")
+        machine.succeed("kill -TERM $(cat /tmp/cli.pid)")
+        machine.wait_until_succeeds("! systemctl list-units --no-legend 'holyarrs-cli-*' | grep -q .", timeout=15)
         # Two at once.
         machine.succeed("holyarrs-cli check-config & holyarrs-cli check-config; wait")
 

@@ -67,7 +67,7 @@ let
       "services.holyarrs: credentials names may use only letters, digits, '.', '_' and '-'."
     ])
     (expect "credential name taken" { credentials.api_key = "/run/x"; } [
-      "services.holyarrs: the credentials names api_key, config.yaml and cli-file are taken by the module."
+      "services.holyarrs: the credentials names api_key and config.yaml are taken by the module."
     ])
     (expect "updates in environment" { environment.HOLYARRS_UPDATES = "auto"; } [
       "services.holyarrs: HOLYARRS_UPDATES is always off here, since Nix owns the version; remove it from environment."

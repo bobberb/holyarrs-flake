@@ -126,7 +126,7 @@ Wrong combinations stop `nixos-rebuild` with a message that names the options; r
 
 ## The app's own commands
 
-`holyarrs-cli` runs them in a one-off systemd unit with the service's user, group, umask, `dataDir`, variables, environment files and credentials, so `check-config` finds the config file by itself, and `from_file` and `from_env` values resolve whether the service runs or not. Arguments go to HolyArrs untouched, in the folder you stand in, and HolyArrs opens any `-file` as the service user: that user must be able to read the file and enter its folder. Run it as root:
+`holyarrs-cli` runs them in a one-off systemd unit with the service's user, group, umask, `dataDir`, variables, environment files and credentials, so `check-config` finds the config file by itself, and `from_file` and `from_env` values resolve whether the service runs or not. Arguments go to HolyArrs untouched, in the folder you stand in, and HolyArrs opens any `-file` as the service user: that user must be able to read the file and enter its folder. It refuses to start from a folder the user cannot enter, such as `/root`; `cd /tmp` first. A `$NAME` in an argument stays as typed, and stopping the command (Ctrl-C, `kill`) stops the run. Run it as root:
 
 ```sh
 sudo holyarrs-cli doctor
@@ -181,7 +181,7 @@ This runs:
   - the service runs as `holyarrs` and holds its cgroup, and the app reports plugins can run with the file lock, the network lock and the caps;
   - a plugin's Landlock sandbox can read the CA bundle, and cannot without this module's copy;
   - the in-app updater reports off and locked (the `noupdater` build; that the module also sets `HOLYARRS_UPDATES=off` is an eval check);
-  - `holyarrs-cli` runs `doctor` with the service's user, group and umask, refuses other commands, finds the config file, reads a `-file` given relative, runs twice at once, works with the service stopped, runs `reset-owner --code`, and refuses `restore` while the service runs;
+  - `holyarrs-cli` runs `doctor` with the service's user, group and umask, refuses other commands, finds the config file, reads a `-file` given relative, runs twice at once, works with the service stopped, runs `reset-owner --code`, refuses `restore` while the service runs, keeps a `$NAME` argument as typed (an environment file's secret is not filled in), names a folder the service user cannot enter, and stops its run when killed;
   - `import-secrets` through `holyarrs-cli` keeps HolyArrs's own checks: a file others may read and a link are refused and kept, a dry run with `-delete` keeps the file, a real run sets the value (a second run says `unchanged`) and deletes the file;
   - the password file may be removed after the first start;
   - **Restart** in the app comes back, **Shut down** stays down;

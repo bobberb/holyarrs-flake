@@ -105,7 +105,12 @@ let
   );
   cli = pkgs.writeShellScriptBin "holyarrs-cli" ''
     set -eu
-    PATH=${lib.makeBinPath [ pkgs.systemd ]}
+    PATH=${
+      lib.makeBinPath [
+        pkgs.systemd
+        pkgs.util-linux
+      ]
+    }
     cmd=''${1:-}
     [ $# -gt 0 ] && shift
     case "$cmd" in
@@ -128,15 +133,25 @@ let
     # so a file named with -file is opened by HolyArrs's own checks (no links,
     # not readable by others, -delete only after a real import), as the
     # service user: that user must be able to read it and its folder.
+    if ! runuser -u ${cfg.user} -- ${pkgs.coreutils}/bin/test -x "$PWD"; then
+      echo "holyarrs-cli: ${cfg.user} cannot enter $PWD; cd to a folder it can read, such as /tmp" >&2
+      exit 1
+    fi
     unit=holyarrs-cli-$$
+    # systemd-run runs in the background so a signal to this script is
+    # handled at once: the trap stops the unit instead of leaving it running.
+    # stdin is passed on by hand, since a background job would get /dev/null.
+    # --expand-environment=no keeps $NAME in an argument as typed: systemd
+    # would fill it in from the unit's variables, environment files included.
     trap 'systemctl stop "$unit" 2>/dev/null || true; exit 130' INT TERM HUP
     if [ -t 0 ] && [ -t 1 ]; then io=--pty; else io=--pipe; fi
-    status=0
-    systemd-run --quiet --wait --collect "$io" --same-dir \
+    systemd-run --quiet --wait --collect "$io" --same-dir --expand-environment=no \
       --unit="$unit" --service-type=exec \
       --property=BindReadOnlyPaths="/run/credentials/$unit.service:${credDir}" \
       ${lib.escapeShellArgs (map (p: "--property=${p}") cliProps ++ cliEnv)} \
-      -- ${lib.getExe cfg.package} "$cmd" "$@" || status=$?
+      -- ${lib.getExe cfg.package} "$cmd" "$@" <&0 &
+    status=0
+    wait $! || status=$?
     exit "$status"
   '';
 in
@@ -388,9 +403,8 @@ in
         message = "services.holyarrs: credentials names may use only letters, digits, '.', '_' and '-'.";
       }
       {
-        assertion =
-          !(cfg.credentials ? api_key || cfg.credentials ? "config.yaml" || cfg.credentials ? cli-file);
-        message = "services.holyarrs: the credentials names api_key, config.yaml and cli-file are taken by the module.";
+        assertion = !(cfg.credentials ? api_key || cfg.credentials ? "config.yaml");
+        message = "services.holyarrs: the credentials names api_key and config.yaml are taken by the module.";
       }
       {
         assertion = !(cfg.configFile != null && cfg.settings != { });
