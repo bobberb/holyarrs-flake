@@ -1,0 +1,195 @@
+# HolyArrs for Nix
+
+A package and a NixOS module for [HolyArrs](https://github.com/HolyArrs/holyarrs), built from the release source: the web app with npm, the program with Go, no Docker image.
+
+The module sets up the owner, an API key and the whole config file from your NixOS config, so a fresh machine comes up ready for scripts with no browser and no window where someone else can claim it. The owner and key from files are [HolyArrs#659](https://github.com/HolyArrs/holyarrs/issues/659) (HolyArrs 1.3.2); the config file came in 1.4.0.
+
+The in-app updater is built out (`noupdater`), so the program that runs is always the one Nix built. See [Going back a version](#going-back-a-version) before you roll back: a newer release may have changed the database.
+
+Packaged version: **1.4.1**.
+
+## Use it
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    holyarrs.url = "github:bobberb/holyarrs-flake";
+    holyarrs.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { nixpkgs, holyarrs, ... }: {
+    nixosConfigurations.media = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        holyarrs.nixosModules.default
+        ./media.nix
+      ];
+    };
+  };
+}
+```
+
+`media.nix`:
+
+```nix
+{
+  services.holyarrs = {
+    enable = true;
+    openFirewall = true;
+    group = "media"; # the group that owns your downloads and Library folders;
+                     # declare it (users.groups.media = { };) unless another module does
+
+    ownerName = "admin";
+    ownerPasswordFile = "/run/secrets/holyarrs-owner";
+    apiKeyFile = "/run/secrets/holyarrs-api-key";
+
+    settings = {             # version = 1 is added for you
+      library_folders = [
+        { path = "/srv/media/movies"; kind = "movie"; label = "Movies"; }
+        { path = "/srv/media/tv"; kind = "show"; label = "TV"; }
+      ];
+      downloaders = [{
+        name = "qBittorrent";
+        kind = "qbittorrent";
+        url = "http://127.0.0.1:8080";
+        username = "admin";
+        secret.from_file = "/run/credentials/holyarrs.service/qbittorrent";
+        allow_local_network = true;
+      }];
+    };
+    credentials.qbittorrent = "/run/secrets/qbittorrent"; # may be root-owned
+  };
+}
+```
+
+Then open `http://your-server:6262` and sign in as `admin`, or call the API with the key:
+
+```sh
+curl -H "X-Api-Key: $(cat /run/secrets/holyarrs-api-key)" http://your-server:6262/api/v1/auth/me
+```
+
+Check the `kind` values and every other key of `settings` against [Set up from a config file](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/config-file.md); HolyArrs logs each line it adds, changes or refuses with `config file:` in front (`journalctl -u holyarrs`).
+
+## Secrets
+
+Every secret file may be owned by root with mode `0400`, as sops-nix and agenix leave them:
+
+- `apiKeyFile` and each entry of `credentials` go in through systemd's `LoadCredential`. HolyArrs reads its own copy, and a missing file stops the start.
+- `ownerPasswordFile` is copied in by a root step at each start, only when it is there, because HolyArrs needs it only until the owner exists. You may remove it after the first start.
+- `environmentFiles` are read by systemd as root.
+
+Make the key in the shape HolyArrs accepts (`hak_` and 32 random bytes in URL-safe base64); a placeholder is refused at start:
+
+```sh
+echo "hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+```
+
+Keep other secrets out of `settings`, since it ends up in the Nix store. Point at them instead:
+
+- `{ from_file = "/run/credentials/holyarrs.service/<name>"; }` with `credentials.<name> = "/run/secrets/x";`, or
+- `{ from_env = "NAME"; }` with `environmentFiles = [ "/run/secrets/holyarrs.env" ];`.
+
+A `from_file` path outside `/run/credentials` is read by the `holyarrs` user, so it must be readable by it.
+
+What each start does:
+
+- The owner is made only while there is none. Changing `ownerName` or the password file later changes nothing; use **My account**, or `sudo holyarrs-cli reset-owner`.
+- Changing the owner's password in **My account** removes the key from the file too, and a removed key never comes back: HolyArrs shows an error page in place of the app until you put a new key in the file and run `systemctl restart holyarrs`. `reset-owner` removes every key; the next start makes the file's key again.
+- A new value in the key file replaces the old key on the next start (`systemctl restart holyarrs`).
+- Changing `settings` restarts the service on `nixos-rebuild switch`, and the new file is applied.
+- On a fresh install, `settings` or `apiKeyFile` without `ownerName` keeps HolyArrs from starting until an owner exists. `nixos-rebuild` warns about it.
+
+## Options
+
+| Option | Default | What it does |
+|---|---|---|
+| `enable` | `false` | Run HolyArrs. |
+| `package` | this flake's | The package to run. |
+| `user`, `group` | `holyarrs` | Who it runs as. Created when left at the default. |
+| `dataDir` | `/var/lib/holyarrs` | Databases, settings, master key, backups, logs. Local disk only. |
+| `listenAddress` | every address | Such as `127.0.0.1` behind a reverse proxy. Plugins call the app at `127.0.0.1`, so another single address breaks plugins that use its API (`nixos-rebuild` warns). |
+| `port` | `6262` | Web app and API. |
+| `openFirewall` | `false` | Open `port`. |
+| `ownerName`, `ownerPasswordFile` | none | Make the owner on the first start. Set both or neither. |
+| `apiKeyFile` | none | The owner's API key. Needs an owner: `ownerName`, or one made in the browser (then set `ownerExists`). |
+| `apiKeyScopes` | unset (HolyArrs uses `all`) | Scopes of that key. Needs `apiKeyFile`. |
+| `settings` | `{ }` | The config file, as Nix. |
+| `configFile` | none | A YAML config file instead of `settings`. Outside the store (a sops-nix template with secrets inline) it goes in as a credential and may be owned by root. |
+| `ownerExists` | `false` | Set once an owner exists that was made in the browser, to drop the warnings about a key or config file without `ownerName`. On a fresh install a key or config file without an owner replaces the setup wizard with an error page, so make the owner before adding them. |
+| `environment` | `{ }` | Other variables, such as `TZ` or `HOLYARRS_TRUSTED_PROXIES`. Not `HOLYARRS_PORT` or `HOLYARRS_ADDR`: use `port` and `listenAddress`. |
+| `environmentFiles` | `[ ]` | `NAME=value` files, for `from_env`. Read by systemd as root. |
+| `credentials` | `{ }` | Root-owned secret files, at `/run/credentials/holyarrs.service/<name>`, for `from_file`. |
+
+Wrong combinations stop `nixos-rebuild` with a message that names the options; risky ones warn.
+
+## The app's own commands
+
+`holyarrs-cli` runs them in a one-off systemd unit with the service's user, group, umask, `dataDir`, variables, environment files and credentials, so `check-config` finds the config file by itself, and `from_file` and `from_env` values resolve whether the service runs or not. A file named with `-file` is read by the command as root, relative to where you stand, so it may be root-only. Run it as root:
+
+```sh
+sudo holyarrs-cli doctor
+sudo holyarrs-cli reset-owner
+sudo holyarrs-cli check-config                 # the service's own config file
+sudo holyarrs-cli check-config -file new.yaml  # another one, before you switch to it
+```
+
+It takes `reset-owner`, `doctor`, `restore`, `import-secrets` and `check-config`, and refuses anything else, so it never starts a second server. `restore` refuses while the service runs; stop it first.
+
+## Going back a version
+
+A release can change the database. An older program then refuses the newer data and shows a page offering to put back the pre-update copy, so `nixos-rebuild switch --rollback` alone does not bring the old version back to work. From the command line:
+
+```sh
+sudo systemctl stop holyarrs
+sudo holyarrs-cli restore -pre-update   # the copy HolyArrs made before the newer version changed the data
+sudo nixos-rebuild switch --rollback
+sudo systemctl start holyarrs
+```
+
+Read [Updates](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/updates.md) and [Backups](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/backups.md) for what `restore` takes.
+
+## The service
+
+- Runs as its own user, never root, with `Restart=on-failure`. **Restart** in the app and a backup restore exit with 75, and systemd starts HolyArrs again. **Shut down** exits with 0 and stays down, unlike Docker's `unless-stopped`; `systemctl start holyarrs` brings it back. A start that keeps failing is retried ever more slowly, up to once a minute.
+- The file system stays writable outside the system folders, so media and downloads can live anywhere the user can write. `/tmp` is private to the service, so a downloader that saves under `/tmp` is not seen.
+- The service's cgroup is delegated (`pids memory cpu`), so HolyArrs can cap each plugin's memory, CPU and process count.
+- Plugins run under Landlock, which may read `/etc/ssl/certs`. On NixOS the files there link into `/nix/store`, which a plugin may not read, so the service gets a copy of the CA bundle at that path. Without it, every plugin's HTTPS call fails.
+- Keep a copy of `<dataDir>/holyarrs.key` (`/var/lib/holyarrs/holyarrs.key` by default). Backups do not hold it.
+
+## Check it
+
+```sh
+nix flake check -L
+```
+
+This runs:
+
+- `checks.<system>.package`: the build, with the upstream tests for the owner and key from files (`internal/accounts`, `TestEnv*`) and for the config file and `check-config` (`cmd/holyarrs`, `TestConfigFile*`, `TestCheckConfig*`), about a minute.
+- `checks.<system>.assertions`: every wrong option combination fails or warns with its message, and the service gets the right credentials, variables, restart policy and listen address (IPv6 too). No VM.
+- `checks.<system>.nixos`: a VM that boots with root-owned secrets and checks that:
+  - the owner is made with no browser, the key works and a wrong one gets 401;
+  - the `settings` Library folders exist;
+  - the service runs as `holyarrs`, holds its cgroup, and logs no missing plugin lock or cap;
+  - a plugin's Landlock sandbox can read the CA bundle, and cannot without this module's copy;
+  - `holyarrs-cli doctor` works and other commands are refused;
+  - a restart changes nothing, and the password file may then be removed;
+  - **Restart** in the app comes back, **Shut down** stays down;
+  - a new key in the file replaces the old one.
+
+## Move to a new release
+
+```sh
+./update.sh          # the newest release tag
+./update.sh 1.4.2    # or a given one
+nix flake check -L
+```
+
+It sets the version, fills in the source, npm and Go module hashes, and stops if the release needs a newer Go than the build has. On any failure it puts `package.nix` back as it was. `package.nix` carries a Go 1.27.5 override because nixpkgs has 1.27.4; it drops out by itself once nixpkgs catches up.
+
+## Not covered
+
+- Only `x86_64-linux` is tested. `aarch64-linux` is listed and should build, but no one has run it.
+- The package build runs only the upstream tests this flake leans on; the full suite takes over 25 minutes and starts browsers.
+- No plugin is installed in the VM test. The sandbox's Landlock read is checked with `landrun` under the same rule, not with a real plugin.
+- Language packs other than English install from inside the app, as with every HolyArrs build.
