@@ -94,7 +94,6 @@ let
     "User=${cfg.user}"
     "Group=${cfg.group}"
     "UMask=0002"
-    "PrivateTmp=yes"
   ]
   ++ map (f: "EnvironmentFile=${f}") cfg.environmentFiles
   ++ map (c: "LoadCredential=${c}") credentials;
@@ -106,12 +105,7 @@ let
   );
   cli = pkgs.writeShellScriptBin "holyarrs-cli" ''
     set -eu
-    PATH=${
-      lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.systemd
-      ]
-    }
+    PATH=${lib.makeBinPath [ pkgs.systemd ]}
     cmd=''${1:-}
     [ $# -gt 0 ] && shift
     case "$cmd" in
@@ -130,62 +124,19 @@ let
         exit 2 ;;
     esac
 
+    # The arguments go to the program untouched, in the folder you stand in,
+    # so a file named with -file is opened by HolyArrs's own checks (no links,
+    # not readable by others, -delete only after a real import), as the
+    # service user: that user must be able to read it and its folder.
     unit=holyarrs-cli-$$
-    extra=()
-    args=()
-    file=
-    delete=
-    readable=
-    for a in "$@"; do
-      case "$a" in
-        -delete | --delete) delete=1 ;;
-        -allow-readable-file | --allow-readable-file) readable=1 ;;
-      esac
-    done
-    # A file named with -file is read here, as root, from this folder, so it
-    # may be root-only and relative.
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -file | --file)
-          [ $# -ge 2 ] || { echo "holyarrs-cli: $1 needs a path" >&2; exit 2; }
-          f=$1 v=$2
-          shift 2 ;;
-        -file=* | --file=*) f=''${1%%=*} v=''${1#*=}; shift ;;
-        *) args+=("$1"); shift; continue ;;
-      esac
-      file=$(realpath -e -- "$v") || { echo "holyarrs-cli: no such file: $v" >&2; exit 1; }
-      if [ "$cmd" = import-secrets ]; then
-        # The secrets file is checked here, where its real mode is, and
-        # handed over as a private copy the command may delete; the original
-        # goes once the run succeeds with -delete.
-        if [ -z "$readable" ] && [ $(( 8#$(stat -L -c %a "$file") & 8#077 )) -ne 0 ]; then
-          echo "holyarrs-cli: other users may read $file; run chmod 600 on it" >&2
-          exit 2
-        fi
-        work=$(mktemp -d /run/holyarrs-cli.XXXXXX)
-        trap 'rm -rf "$work"' EXIT
-        install -m 0600 -o ${cfg.user} -g ${cfg.group} "$file" "$work/secrets.yaml"
-        chown ${cfg.user}:${cfg.group} "$work"
-        args+=("$f" "$work/secrets.yaml")
-      else
-        extra+=("--property=LoadCredential=cli-file:$file")
-        args+=("$f" "${credDir}/cli-file")
-      fi
-    done
-
+    trap 'systemctl stop "$unit" 2>/dev/null || true; exit 130' INT TERM HUP
     if [ -t 0 ] && [ -t 1 ]; then io=--pty; else io=--pipe; fi
     status=0
-    systemd-run --quiet --wait --collect "$io" \
+    systemd-run --quiet --wait --collect "$io" --same-dir \
       --unit="$unit" --service-type=exec \
       --property=BindReadOnlyPaths="/run/credentials/$unit.service:${credDir}" \
-      ${
-        lib.escapeShellArgs (map (p: "--property=${p}") cliProps ++ cliEnv)
-      } ''${extra[@]+"''${extra[@]}"} \
-      -- ${lib.getExe cfg.package} "$cmd" ''${args[@]+"''${args[@]}"} || status=$?
-    if [ "$cmd" = import-secrets ] && [ -n "$delete" ] && [ -n "$file" ] && [ "$status" -eq 0 ]; then
-      shred -u -- "$file" 2>/dev/null || rm -f -- "$file"
-      echo "holyarrs-cli: deleted $file" >&2
-    fi
+      ${lib.escapeShellArgs (map (p: "--property=${p}") cliProps ++ cliEnv)} \
+      -- ${lib.getExe cfg.package} "$cmd" "$@" || status=$?
     exit "$status"
   '';
 in
@@ -356,6 +307,7 @@ in
         {option}`services.holyarrs.port` and
         {option}`services.holyarrs.listenAddress` rather than `HOLYARRS_PORT`
         or `HOLYARRS_ADDR`, which the service's `-addr` overrides.
+        `HOLYARRS_UPDATES` is always `off` and may not be set.
       '';
     };
 
@@ -402,6 +354,24 @@ in
       {
         assertion = !(cfg.environment ? HOLYARRS_ADDR || cfg.environment ? HOLYARRS_PORT);
         message = "services.holyarrs: use port and listenAddress, not HOLYARRS_ADDR or HOLYARRS_PORT in environment.";
+      }
+      {
+        assertion = !(cfg.environment ? HOLYARRS_UPDATES);
+        message = "services.holyarrs: HOLYARRS_UPDATES is always off here, since Nix owns the version; remove it from environment.";
+      }
+      {
+        # systemd reads % in these as a specifier, and nixpkgs does not
+        # escape them all (tmpfiles paths, LoadCredential, EnvironmentFile).
+        assertion =
+          !lib.any (lib.hasInfix "%") (
+            [ cfg.dataDir ]
+            ++ lib.optional (cfg.apiKeyFile != null) cfg.apiKeyFile
+            ++ lib.optional (cfg.ownerPasswordFile != null) cfg.ownerPasswordFile
+            ++ lib.optional configIsSecret configPath
+            ++ lib.attrValues cfg.credentials
+            ++ cfg.environmentFiles
+          );
+        message = "services.holyarrs: dataDir and secret file paths may not contain %.";
       }
       {
         assertion = cfg.apiKeyScopes == null || cfg.apiKeyFile != null;
@@ -500,15 +470,13 @@ in
             fi
           ''
         );
-        ExecStart = lib.escapeShellArgs (
-          map pct [
-            (lib.getExe cfg.package)
-            "-config"
-            cfg.dataDir
-            "-addr"
-            addr
-          ]
-        );
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe cfg.package)
+          "-config"
+          cfg.dataDir
+          "-addr"
+          addr
+        ];
         RuntimeDirectory = "holyarrs";
         RuntimeDirectoryMode = "0700";
         LoadCredential = credentials;

@@ -69,6 +69,15 @@ let
     (expect "credential name taken" { credentials.api_key = "/run/x"; } [
       "services.holyarrs: the credentials names api_key, config.yaml and cli-file are taken by the module."
     ])
+    (expect "updates in environment" { environment.HOLYARRS_UPDATES = "auto"; } [
+      "services.holyarrs: HOLYARRS_UPDATES is always off here, since Nix owns the version; remove it from environment."
+    ])
+    (expect "% in a folder" { dataDir = "/srv/100%"; } [
+      "services.holyarrs: dataDir and secret file paths may not contain %."
+    ])
+    (expect "% in a credential" { credentials.q = "/run/secrets/q%b"; } [
+      "services.holyarrs: dataDir and secret file paths may not contain %."
+    ])
     (expect "port in environment" { environment.HOLYARRS_PORT = "8080"; } [
       "services.holyarrs: use port and listenAddress, not HOLYARRS_ADDR or HOLYARRS_PORT in environment."
     ])
@@ -164,17 +173,14 @@ assert lib.hasInfix "version: 1" (
       settings.library_folders = [ ];
     }).environment.HOLYARRS_CONFIG_FILE
 );
-# Updates stay off whatever the user sets.
-assert (svcOf { environment.HOLYARRS_UPDATES = "auto"; }).environment.HOLYARRS_UPDATES == "off";
-# A % in an owner name or a folder is not a systemd specifier.
+# Updates are off, and the user may not turn them on.
+assert env.HOLYARRS_UPDATES == "off";
+# A % in an owner name is not a systemd specifier.
 assert
   (svcOf {
     ownerName = "a%b";
     ownerPasswordFile = "/run/pw";
   }).environment.HOLYARRS_OWNER_NAME == "a%%b";
-assert lib.hasInfix "-config /srv/100%%" (execOf {
-  dataDir = "/srv/100%";
-});
 # A % in a variable reaches the program as it is: escaped for systemd.
 assert (svcOf { environment.X = "50%"; }).environment.X == "50%%";
 pkgs.runCommand "holyarrs-module-assertions" { } "touch $out"

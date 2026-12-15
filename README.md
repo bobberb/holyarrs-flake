@@ -118,7 +118,7 @@ What each start does:
 | `settings` | `{ }` | The config file, as Nix. |
 | `configFile` | none | A YAML config file instead of `settings`. Outside the store (a sops-nix template with secrets inline) it goes in as a credential and may be owned by root. |
 | `ownerExists` | `false` | Set once an owner exists that was made in the browser, to drop the warnings about a key or config file without `ownerName`. On a fresh install a key or config file without an owner replaces the setup wizard with an error page, so make the owner before adding them. |
-| `environment` | `{ }` | Other variables, such as `TZ` or `HOLYARRS_TRUSTED_PROXIES`. Not `HOLYARRS_PORT` or `HOLYARRS_ADDR`: use `port` and `listenAddress`. |
+| `environment` | `{ }` | Other variables, such as `TZ` or `HOLYARRS_TRUSTED_PROXIES`. Not `HOLYARRS_PORT` or `HOLYARRS_ADDR`: use `port` and `listenAddress`. Not `HOLYARRS_UPDATES`: it is always `off`. |
 | `environmentFiles` | `[ ]` | `NAME=value` files, for `from_env`. Read by systemd as root. |
 | `credentials` | `{ }` | Root-owned secret files, at `/run/credentials/holyarrs.service/<name>`, for `from_file`. |
 
@@ -126,26 +126,28 @@ Wrong combinations stop `nixos-rebuild` with a message that names the options; r
 
 ## The app's own commands
 
-`holyarrs-cli` runs them in a one-off systemd unit with the service's user, group, umask, `dataDir`, variables, environment files and credentials, so `check-config` finds the config file by itself, and `from_file` and `from_env` values resolve whether the service runs or not. A file named with `-file` is read by the command as root, relative to where you stand, so it may be root-only. Run it as root:
+`holyarrs-cli` runs them in a one-off systemd unit with the service's user, group, umask, `dataDir`, variables, environment files and credentials, so `check-config` finds the config file by itself, and `from_file` and `from_env` values resolve whether the service runs or not. Arguments go to HolyArrs untouched, in the folder you stand in, and HolyArrs opens any `-file` as the service user: that user must be able to read the file and enter its folder. Run it as root:
 
 ```sh
 sudo holyarrs-cli doctor
 sudo holyarrs-cli reset-owner
 sudo holyarrs-cli check-config                 # the service's own config file
-sudo holyarrs-cli check-config -file new.yaml  # another one, before you switch to it
+sudo holyarrs-cli check-config -file new.yaml  # another one, readable by holyarrs
 ```
 
-It takes `reset-owner`, `doctor`, `restore`, `import-secrets` and `check-config`, and refuses anything else, so it never starts a second server. `restore` refuses while the service runs; stop it first. For `import-secrets`, the file must be readable by root only (`chmod 600`); with `-delete`, the original is deleted once the import succeeds.
+It takes `reset-owner`, `doctor`, `restore`, `import-secrets` and `check-config`, and refuses anything else, so it never starts a second server. `restore` refuses while the service runs; stop it first. For `import-secrets`, give the file to the service user and keep others out (`chown holyarrs`, `chmod 600`). HolyArrs then applies its own checks: it refuses links and files others may read, and `-delete` removes the file only after a real import that went fully well.
 
 ## Going back a version
 
-Roll back the system first. Most releases leave the data alone, and the older version just starts:
+Go back by pinning this flake's input to the earlier version, not with `nixos-rebuild switch --rollback`: that reverts every other change since, and the next switch with the same `flake.lock` brings the newer HolyArrs back, which changes the data again.
 
 ```sh
-sudo nixos-rebuild switch --rollback
+# in your system flake: point holyarrs.url at the earlier commit or tag, then
+nix flake update holyarrs
+sudo nixos-rebuild switch
 ```
 
-If the newer release changed the database, the older program refuses the data and shows a page in place of the app that offers to put back the copy HolyArrs made before that update. Use the page, or from the command line, with the older program now installed:
+Most releases leave the data alone, and the older version just starts. If the newer one changed the database, the older program refuses the data and shows a page in place of the app that offers to put back the copy HolyArrs made before that update. The page asks for a one-time code from the log: `journalctl -u holyarrs | grep 'one-time code'`. Or from the command line:
 
 ```sh
 sudo systemctl stop holyarrs
@@ -178,8 +180,9 @@ This runs:
   - the `settings` Library folders, a Downloader whose password comes through `credentials` and `from_file`, and a Source whose key comes through `environmentFiles` and `from_env` all exist;
   - the service runs as `holyarrs` and holds its cgroup, and the app reports plugins can run with the file lock, the network lock and the caps;
   - a plugin's Landlock sandbox can read the CA bundle, and cannot without this module's copy;
-  - the in-app updater is off and locked;
-  - `holyarrs-cli` runs `doctor` with the service's user, group and umask, refuses other commands, finds the config file, reads a root-only `-file` given relative, runs twice at once, works with the service stopped, runs `reset-owner --code`, imports a root-only secrets file and deletes it, refuses a readable one, and refuses `restore` while the service runs;
+  - the in-app updater reports off and locked (the `noupdater` build; that the module also sets `HOLYARRS_UPDATES=off` is an eval check);
+  - `holyarrs-cli` runs `doctor` with the service's user, group and umask, refuses other commands, finds the config file, reads a `-file` given relative, runs twice at once, works with the service stopped, runs `reset-owner --code`, and refuses `restore` while the service runs;
+  - `import-secrets` through `holyarrs-cli` keeps HolyArrs's own checks: a file others may read and a link are refused and kept, a dry run with `-delete` keeps the file, a real run sets the value (a second run says `unchanged`) and deletes the file;
   - the password file may be removed after the first start;
   - **Restart** in the app comes back, **Shut down** stays down;
   - a restart changes nothing, and a new key in the file replaces the old one.

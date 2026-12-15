@@ -43,17 +43,6 @@ in
       environment.etc."holyarrs/qbit".mode = "0400";
       environment.etc."holyarrs/env".text = "PROWLARR_KEY=0123456789abcdef0123456789abcdef\n";
       environment.etc."holyarrs/env".mode = "0400";
-      # A root-only file for the admin command's -file.
-      environment.etc."holyarrs/extra.yaml" = {
-        mode = "0400";
-        text = ''
-          version: 1
-          library_folders:
-            - path: /srv/media/movies
-              kind: movie
-              label: Movies
-        '';
-      };
 
       systemd.tmpfiles.settings."10-media" =
         let
@@ -223,8 +212,11 @@ in
         # check-config finds the service's config file by itself.
         out = machine.succeed("holyarrs-cli check-config 2>&1")
         assert "check-config: the file reads well" in out, out
-        # A root-only file, named relative to where root stands.
-        out = machine.succeed("cd /etc/holyarrs && holyarrs-cli check-config -file extra.yaml 2>&1")
+        # Another file, named relative to where the admin stands. The
+        # service user opens it, so it must be able to read it.
+        machine.succeed("install -d -m 0700 -o holyarrs -g holyarrs /srv/import")
+        machine.succeed("printf 'version: 1\\n' > /srv/import/extra.yaml && chown holyarrs /srv/import/extra.yaml")
+        out = machine.succeed("cd /srv/import && holyarrs-cli check-config -file extra.yaml 2>&1")
         assert "check-config: the file reads well" in out, out
         # Two at once.
         machine.succeed("holyarrs-cli check-config & holyarrs-cli check-config; wait")
@@ -235,6 +227,9 @@ in
         assert api("/api/v1/sources", "${key1}") == "200"
         assert "Prowlarr" in machine.succeed("cat /tmp/body")
 
+    # This shows the noupdater build at work: with the tag, the app reports
+    # the updater off and locked before it reads HOLYARRS_UPDATES. That the
+    # module also sets the variable is checked in checks-assertions.nix.
     with subtest("the in-app updater is off and locked"):
         assert api("/api/v1/app/update/install", "${key1}") == "200"
         u = json.loads(machine.succeed("cat /tmp/body"))
@@ -250,16 +245,37 @@ in
         out = machine.succeed("holyarrs-cli check-config 2>&1")
         assert "check-config: the file reads well" in out, out
 
-    with subtest("import-secrets takes a root-only file and deletes it after"):
-        machine.succeed("printf 'version: 1\\ntrakt:\\n  client_id: \"0123456789abcdef0123456789abcdef\"\\n' > /root/s.yaml")
-        machine.succeed("chmod 644 /root/s.yaml")
-        status, out = machine.execute("cd /root && holyarrs-cli import-secrets -file s.yaml 2>&1")
+    with subtest("import-secrets keeps HolyArrs's own checks on the file"):
+        d = "/srv/import"
+        body = "version: 1\\ntrakt:\\n  client_id: 0123456789abcdef0123456789abcdef\\n"
+        def secrets(name, mode):
+            machine.succeed(f"printf '{body}' > {d}/{name} && chown holyarrs {d}/{name} && chmod {mode} {d}/{name}")
+        def imp(args):
+            return machine.execute(f"cd {d} && holyarrs-cli import-secrets {args} 2>&1")
+        # Readable by others: refused, kept.
+        secrets("open.yaml", "644")
+        status, out = imp("-file open.yaml -delete")
         assert status != 0 and "chmod 600" in out, out
-        machine.succeed("chmod 600 /root/s.yaml")
-        out = machine.succeed("cd /root && holyarrs-cli import-secrets -file s.yaml -delete 2>&1")
-        assert "set" in out, out
-        machine.fail("test -e /root/s.yaml")
-        machine.fail("ls -d /run/holyarrs-cli.*")
+        machine.succeed(f"test -e {d}/open.yaml")
+        # A link: refused, and neither it nor its target is touched.
+        secrets("target.yaml", "600")
+        machine.succeed(f"ln -s target.yaml {d}/link.yaml")
+        status, out = imp("-file link.yaml -delete")
+        assert status != 0 and "is a link" in out, out
+        machine.succeed(f"test -L {d}/link.yaml && test -s {d}/target.yaml")
+        # A dry run with -delete changes nothing and keeps the file.
+        secrets("s.yaml", "600")
+        status, out = imp("-file s.yaml -dry-run -delete")
+        assert status == 0 and "dry run: nothing was changed" in out, out
+        machine.succeed(f"test -s {d}/s.yaml")
+        # The real run sets the value and deletes the file.
+        status, out = imp("-file s.yaml -delete")
+        assert status == 0 and "overwritten with zeros and deleted" in out, out
+        machine.fail(f"test -e {d}/s.yaml")
+        # The value is in: a second run finds it unchanged.
+        secrets("again.yaml", "600")
+        status, out = imp("-file again.yaml")
+        assert status == 0 and "unchanged" in out, out
         machine.systemctl("start holyarrs")
         wait_up()
 
