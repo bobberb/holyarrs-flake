@@ -16,6 +16,9 @@ want=${1:-$(git ls-remote --tags --refs "$repo" |
 
 have=$(sed -n 's/^  version = "\(.*\)";/\1/p' package.nix)
 echo "HolyArrs $have -> $want"
+if [ "$want" != "$have" ] && [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | head -1)" = "$want" ]; then
+  echo "update.sh: $want is older than $have; going back. A newer release may have changed the database: see Going back a version in README.md" >&2
+fi
 
 # Each hash sits on a line found from the one above it, so the three stay
 # apart; each edit must change exactly one line.

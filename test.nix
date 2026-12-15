@@ -235,10 +235,31 @@ in
         assert api("/api/v1/sources", "${key1}") == "200"
         assert "Prowlarr" in machine.succeed("cat /tmp/body")
 
+    with subtest("the in-app updater is off and locked"):
+        assert api("/api/v1/app/update/install", "${key1}") == "200"
+        u = json.loads(machine.succeed("cat /tmp/body"))
+        assert u["available"] is False and u["mode"] == "off" and u["mode_locked"] is True, u
+        assert u["source"] == "image", u
+
+    with subtest("reset-owner --code works while HolyArrs runs"):
+        out = machine.succeed("holyarrs-cli reset-owner --code 2>/dev/null").strip()
+        assert out, "no code printed"
+
     with subtest("the admin command works with HolyArrs stopped"):
         machine.systemctl("stop holyarrs")
         out = machine.succeed("holyarrs-cli check-config 2>&1")
         assert "check-config: the file reads well" in out, out
+
+    with subtest("import-secrets takes a root-only file and deletes it after"):
+        machine.succeed("printf 'version: 1\\ntrakt:\\n  client_id: \"0123456789abcdef0123456789abcdef\"\\n' > /root/s.yaml")
+        machine.succeed("chmod 644 /root/s.yaml")
+        status, out = machine.execute("cd /root && holyarrs-cli import-secrets -file s.yaml 2>&1")
+        assert status != 0 and "chmod 600" in out, out
+        machine.succeed("chmod 600 /root/s.yaml")
+        out = machine.succeed("cd /root && holyarrs-cli import-secrets -file s.yaml -delete 2>&1")
+        assert "set" in out, out
+        machine.fail("test -e /root/s.yaml")
+        machine.fail("ls -d /run/holyarrs-cli.*")
         machine.systemctl("start holyarrs")
         wait_up()
 

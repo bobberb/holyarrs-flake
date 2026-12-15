@@ -2,9 +2,9 @@
 
 A package and a NixOS module for [HolyArrs](https://github.com/HolyArrs/holyarrs), built from the release source: the web app with npm, the program with Go, no Docker image.
 
-The module sets up the owner, an API key and the whole config file from your NixOS config, so a fresh machine comes up ready for scripts with no browser and no window where someone else can claim it. The owner and key from files are [HolyArrs#659](https://github.com/HolyArrs/holyarrs/issues/659) (HolyArrs 1.3.2); the config file came in 1.4.0.
+The module sets up the owner, an API key and the whole config file from your NixOS config, so a fresh machine comes up ready for scripts with no browser and no window where someone else can claim it. The owner and key from files are [HolyArrs#659](https://github.com/HolyArrs/holyarrs/issues/659) (PR #660, HolyArrs 1.3.2); the config file came in 1.4.0.
 
-The in-app updater is built out (`noupdater`), so the program that runs is always the one Nix built. See [Going back a version](#going-back-a-version) before you roll back: a newer release may have changed the database.
+The in-app updater is built out (`noupdater`), and the module sets `HOLYARRS_UPDATES=off` in case you swap the package, so the program that runs is always the one Nix built. See [Going back a version](#going-back-a-version) before you roll back: a newer release may have changed the database.
 
 Packaged version: **1.4.1**.
 
@@ -95,10 +95,11 @@ A `from_file` path outside `/run/credentials` is read by the `holyarrs` user, so
 What each start does:
 
 - The owner is made only while there is none. Changing `ownerName` or the password file later changes nothing; use **My account**, or `sudo holyarrs-cli reset-owner`.
-- Changing the owner's password in **My account** removes the key from the file too, and a removed key never comes back: HolyArrs shows an error page in place of the app until you put a new key in the file and run `systemctl restart holyarrs`. `reset-owner` removes every key; the next start makes the file's key again.
+- Changing the owner's password in **My account** removes the file's key from HolyArrs too (the file stays as it is), and a removed key never comes back: HolyArrs shows an error page in place of the app until you put a new key in the file and run `systemctl restart holyarrs`. `reset-owner` removes every key; the next start makes the file's key again.
 - A new value in the key file replaces the old key on the next start (`systemctl restart holyarrs`).
 - Changing `settings` restarts the service on `nixos-rebuild switch`, and the new file is applied.
-- On a fresh install, `settings` or `apiKeyFile` without `ownerName` keeps HolyArrs from starting until an owner exists. `nixos-rebuild` warns about it.
+- On a fresh install, `settings` or `apiKeyFile` without `ownerName` shows an error page in place of the setup wizard, so no owner can be made in the browser. `nixos-rebuild` warns about it.
+- A new value in a secret `configFile` or a `credentials` file is read at the next start; nothing restarts the service for it. Run `systemctl restart holyarrs`, or have your secrets tool restart it (sops-nix `restartUnits`).
 
 ## Options
 
@@ -134,20 +135,25 @@ sudo holyarrs-cli check-config                 # the service's own config file
 sudo holyarrs-cli check-config -file new.yaml  # another one, before you switch to it
 ```
 
-It takes `reset-owner`, `doctor`, `restore`, `import-secrets` and `check-config`, and refuses anything else, so it never starts a second server. `restore` refuses while the service runs; stop it first.
+It takes `reset-owner`, `doctor`, `restore`, `import-secrets` and `check-config`, and refuses anything else, so it never starts a second server. `restore` refuses while the service runs; stop it first. For `import-secrets`, the file must be readable by root only (`chmod 600`); with `-delete`, the original is deleted once the import succeeds.
 
 ## Going back a version
 
-A release can change the database. An older program then refuses the newer data and shows a page offering to put back the pre-update copy, so `nixos-rebuild switch --rollback` alone does not bring the old version back to work. From the command line:
+Roll back the system first. Most releases leave the data alone, and the older version just starts:
+
+```sh
+sudo nixos-rebuild switch --rollback
+```
+
+If the newer release changed the database, the older program refuses the data and shows a page in place of the app that offers to put back the copy HolyArrs made before that update. Use the page, or from the command line, with the older program now installed:
 
 ```sh
 sudo systemctl stop holyarrs
-sudo holyarrs-cli restore -pre-update   # the copy HolyArrs made before the newer version changed the data
-sudo nixos-rebuild switch --rollback
+sudo holyarrs-cli restore -pre-update   # the newest pre-update copy this older program can read
 sudo systemctl start holyarrs
 ```
 
-Read [Updates](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/updates.md) and [Backups](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/backups.md) for what `restore` takes.
+Anything changed since that update is not in the copy; the newer data moves to `backups/before-restore-<time>/`, so nothing is lost. See [Updates](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/updates.md) and [Backups](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/backups.md).
 
 ## The service
 
@@ -167,15 +173,16 @@ This runs:
 
 - `checks.<system>.package`: the build, with the upstream tests for the owner and key from files (`internal/accounts`, `TestEnv*`) and for the config file and `check-config` (`cmd/holyarrs`, `TestConfigFile*`, `TestCheckConfig*`), about a minute.
 - `checks.<system>.assertions`: every wrong option combination fails or warns with its message, and the service gets the right credentials, variables, restart policy and listen address (IPv6 too). No VM.
-- `checks.<system>.nixos`: a VM that boots with root-owned secrets and checks that:
+- `checks.<system>.nixos`: two VMs. One boots from a root-only `configFile` outside the store. The other boots with root-owned secrets and checks that:
   - the owner is made with no browser, the key works and a wrong one gets 401;
-  - the `settings` Library folders exist;
-  - the service runs as `holyarrs`, holds its cgroup, and logs no missing plugin lock or cap;
+  - the `settings` Library folders, a Downloader whose password comes through `credentials` and `from_file`, and a Source whose key comes through `environmentFiles` and `from_env` all exist;
+  - the service runs as `holyarrs` and holds its cgroup, and the app reports plugins can run with the file lock, the network lock and the caps;
   - a plugin's Landlock sandbox can read the CA bundle, and cannot without this module's copy;
-  - `holyarrs-cli doctor` works and other commands are refused;
-  - a restart changes nothing, and the password file may then be removed;
+  - the in-app updater is off and locked;
+  - `holyarrs-cli` runs `doctor` with the service's user, group and umask, refuses other commands, finds the config file, reads a root-only `-file` given relative, runs twice at once, works with the service stopped, runs `reset-owner --code`, imports a root-only secrets file and deletes it, refuses a readable one, and refuses `restore` while the service runs;
+  - the password file may be removed after the first start;
   - **Restart** in the app comes back, **Shut down** stays down;
-  - a new key in the file replaces the old one.
+  - a restart changes nothing, and a new key in the file replaces the old one.
 
 ## Move to a new release
 

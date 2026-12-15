@@ -49,20 +49,27 @@ let
   credDir = "/run/credentials/holyarrs.service";
 
   # The variables of a run. For the service, % starts a systemd specifier,
-  # so the user's values are escaped there and given as they are to the
-  # admin command; both then see the same text.
+  # so every value is escaped there and given as it is to the admin command;
+  # both then see the same text. Updates are off even for a package built
+  # with the updater in: Nix owns the version.
+  pct = lib.replaceStrings [ "%" ] [ "%%" ];
   envFor =
     escape:
-    lib.mapAttrs (_: v: if escape then lib.replaceStrings [ "%" ] [ "%%" ] v else v) cfg.environment
-    // lib.optionalAttrs (cfg.ownerName != null) {
-      HOLYARRS_OWNER_NAME = cfg.ownerName;
-      HOLYARRS_OWNER_PASSWORD_FILE = "${runDir}/owner_password";
-    }
-    // lib.optionalAttrs (cfg.apiKeyFile != null) { HOLYARRS_API_KEY_FILE = "${credDir}/api_key"; }
-    // lib.optionalAttrs (cfg.apiKeyScopes != null) { HOLYARRS_API_KEY_SCOPES = cfg.apiKeyScopes; }
-    // lib.optionalAttrs (configFile != null) {
-      HOLYARRS_CONFIG_FILE = if configIsSecret then "${credDir}/config.yaml" else configPath;
-    };
+    lib.mapAttrs (_: v: if escape then pct v else v) (
+      cfg.environment
+      // lib.optionalAttrs (cfg.ownerName != null) {
+        HOLYARRS_OWNER_NAME = cfg.ownerName;
+        HOLYARRS_OWNER_PASSWORD_FILE = "${runDir}/owner_password";
+      }
+      // lib.optionalAttrs (cfg.apiKeyFile != null) { HOLYARRS_API_KEY_FILE = "${credDir}/api_key"; }
+      // lib.optionalAttrs (cfg.apiKeyScopes != null) { HOLYARRS_API_KEY_SCOPES = cfg.apiKeyScopes; }
+      // lib.optionalAttrs (configFile != null) {
+        HOLYARRS_CONFIG_FILE = if configIsSecret then "${credDir}/config.yaml" else configPath;
+      }
+      // {
+        HOLYARRS_UPDATES = "off";
+      }
+    );
 
   # Plugins may read /etc/ssl/certs through Landlock, which checks the path a
   # link points to. On NixOS the files there link into /nix/store, which
@@ -99,14 +106,19 @@ let
   );
   cli = pkgs.writeShellScriptBin "holyarrs-cli" ''
     set -eu
-    systemctl=${pkgs.systemd}/bin/systemctl
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.systemd
+      ]
+    }
     cmd=''${1:-}
     [ $# -gt 0 ] && shift
     case "$cmd" in
       reset-owner | doctor | import-secrets) set -- -config ${lib.escapeShellArg cfg.dataDir} "$@" ;;
       restore)
         # Also while a restart is pending: that start would race the restore.
-        state=$($systemctl show -p ActiveState --value holyarrs.service)
+        state=$(systemctl show -p ActiveState --value holyarrs.service)
         if [ "$state" != inactive ] && [ "$state" != failed ]; then
           echo "holyarrs-cli: stop HolyArrs first: systemctl stop holyarrs" >&2
           exit 1
@@ -118,11 +130,20 @@ let
         exit 2 ;;
     esac
 
-    # A file named with -file is read here, as root, from this folder, and
-    # handed over as a credential, so it may be root-owned and relative.
     unit=holyarrs-cli-$$
     extra=()
     args=()
+    file=
+    delete=
+    readable=
+    for a in "$@"; do
+      case "$a" in
+        -delete | --delete) delete=1 ;;
+        -allow-readable-file | --allow-readable-file) readable=1 ;;
+      esac
+    done
+    # A file named with -file is read here, as root, from this folder, so it
+    # may be root-only and relative.
     while [ $# -gt 0 ]; do
       case "$1" in
         -file | --file)
@@ -132,19 +153,40 @@ let
         -file=* | --file=*) f=''${1%%=*} v=''${1#*=}; shift ;;
         *) args+=("$1"); shift; continue ;;
       esac
-      v=$(${pkgs.coreutils}/bin/realpath -e -- "$v") || { echo "holyarrs-cli: no such file" >&2; exit 1; }
-      extra+=("--property=LoadCredential=cli-file:$v")
-      args+=("$f" "${credDir}/cli-file")
+      file=$(realpath -e -- "$v") || { echo "holyarrs-cli: no such file: $v" >&2; exit 1; }
+      if [ "$cmd" = import-secrets ]; then
+        # The secrets file is checked here, where its real mode is, and
+        # handed over as a private copy the command may delete; the original
+        # goes once the run succeeds with -delete.
+        if [ -z "$readable" ] && [ $(( 8#$(stat -L -c %a "$file") & 8#077 )) -ne 0 ]; then
+          echo "holyarrs-cli: other users may read $file; run chmod 600 on it" >&2
+          exit 2
+        fi
+        work=$(mktemp -d /run/holyarrs-cli.XXXXXX)
+        trap 'rm -rf "$work"' EXIT
+        install -m 0600 -o ${cfg.user} -g ${cfg.group} "$file" "$work/secrets.yaml"
+        chown ${cfg.user}:${cfg.group} "$work"
+        args+=("$f" "$work/secrets.yaml")
+      else
+        extra+=("--property=LoadCredential=cli-file:$file")
+        args+=("$f" "${credDir}/cli-file")
+      fi
     done
 
     if [ -t 0 ] && [ -t 1 ]; then io=--pty; else io=--pipe; fi
-    exec ${pkgs.systemd}/bin/systemd-run --quiet --wait --collect "$io" \
+    status=0
+    systemd-run --quiet --wait --collect "$io" \
       --unit="$unit" --service-type=exec \
       --property=BindReadOnlyPaths="/run/credentials/$unit.service:${credDir}" \
       ${
         lib.escapeShellArgs (map (p: "--property=${p}") cliProps ++ cliEnv)
       } ''${extra[@]+"''${extra[@]}"} \
-      -- ${lib.getExe cfg.package} "$cmd" ''${args[@]+"''${args[@]}"}
+      -- ${lib.getExe cfg.package} "$cmd" ''${args[@]+"''${args[@]}"} || status=$?
+    if [ "$cmd" = import-secrets ] && [ -n "$delete" ] && [ -n "$file" ] && [ "$status" -eq 0 ]; then
+      shred -u -- "$file" 2>/dev/null || rm -f -- "$file"
+      echo "holyarrs-cli: deleted $file" >&2
+    fi
+    exit "$status"
   '';
 in
 {
@@ -370,7 +412,9 @@ in
         message = "services.holyarrs: give configFile as a string, not a Nix path: a path copies the file, secrets and all, into the world-readable store.";
       }
       {
-        assertion = lib.all (n: builtins.match "[A-Za-z0-9_.-]+" n != null) (lib.attrNames cfg.credentials);
+        assertion = lib.all (n: builtins.match "[A-Za-z0-9_.-]+" n != null && n != "." && n != "..") (
+          lib.attrNames cfg.credentials
+        );
         message = "services.holyarrs: credentials names may use only letters, digits, '.', '_' and '-'.";
       }
       {
@@ -402,6 +446,7 @@ in
               "0.0.0.0"
               "::"
               "127.0.0.1"
+              "localhost"
             ]
           )
           ''
@@ -428,7 +473,11 @@ in
 
     systemd.services.holyarrs = {
       description = "HolyArrs";
-      after = [ "network-online.target" ];
+      # Library folders may be network mounts.
+      after = [
+        "network-online.target"
+        "remote-fs.target"
+      ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
       restartTriggers = lib.optional (configFile != null && !configIsSecret) configPath;
@@ -451,13 +500,15 @@ in
             fi
           ''
         );
-        ExecStart = lib.escapeShellArgs [
-          (lib.getExe cfg.package)
-          "-config"
-          cfg.dataDir
-          "-addr"
-          addr
-        ];
+        ExecStart = lib.escapeShellArgs (
+          map pct [
+            (lib.getExe cfg.package)
+            "-config"
+            cfg.dataDir
+            "-addr"
+            addr
+          ]
+        );
         RuntimeDirectory = "holyarrs";
         RuntimeDirectoryMode = "0700";
         LoadCredential = credentials;

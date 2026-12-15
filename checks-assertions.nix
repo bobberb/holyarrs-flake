@@ -63,6 +63,9 @@ let
     (expect "credential name with a slash" { credentials."a/b" = "/run/x"; } [
       "services.holyarrs: credentials names may use only letters, digits, '.', '_' and '-'."
     ])
+    (expect "credential name dot-dot" { credentials.".." = "/run/x"; } [
+      "services.holyarrs: credentials names may use only letters, digits, '.', '_' and '-'."
+    ])
     (expect "credential name taken" { credentials.api_key = "/run/x"; } [
       "services.holyarrs: the credentials names api_key, config.yaml and cli-file are taken by the module."
     ])
@@ -161,6 +164,17 @@ assert lib.hasInfix "version: 1" (
       settings.library_folders = [ ];
     }).environment.HOLYARRS_CONFIG_FILE
 );
+# Updates stay off whatever the user sets.
+assert (svcOf { environment.HOLYARRS_UPDATES = "auto"; }).environment.HOLYARRS_UPDATES == "off";
+# A % in an owner name or a folder is not a systemd specifier.
+assert
+  (svcOf {
+    ownerName = "a%b";
+    ownerPasswordFile = "/run/pw";
+  }).environment.HOLYARRS_OWNER_NAME == "a%%b";
+assert lib.hasInfix "-config /srv/100%%" (execOf {
+  dataDir = "/srv/100%";
+});
 # A % in a variable reaches the program as it is: escaped for systemd.
 assert (svcOf { environment.X = "50%"; }).environment.X == "50%%";
 pkgs.runCommand "holyarrs-module-assertions" { } "touch $out"
