@@ -10,13 +10,13 @@
 }:
 
 let
-  version = "1.4.1";
+  version = "1.4.4";
 
   src = fetchFromGitHub {
     owner = "HolyArrs";
     repo = "holyarrs";
     tag = version;
-    hash = "sha256-JTirk2E5ERkzhnu1uT1Y8ZYOLkqLUo9BpUH5R+/GCtQ=";
+    hash = "sha256-5kRUQB0tC8tFwGSYBd5IsaXvA/qteoSVjT00xDaXLXQ=";
   };
 
   # go.mod asks for 1.27.5. Go would otherwise try to download that toolchain,
@@ -67,7 +67,7 @@ in
   pname = "holyarrs";
   inherit version src;
 
-  vendorHash = "sha256-Ts1emRWTKFvkAs1AtZEdGwdJDZI/MEF01uz8bG1LtJQ=";
+  vendorHash = "sha256-VN+q26F1dmnSBbqvkHFIwehcT7tw7MUXdgUUP2Mju6M=";
 
   subPackages = [ "app/backend/cmd/holyarrs" ];
   # Nix owns updates: without this tag the app can download a newer program

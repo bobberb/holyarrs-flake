@@ -6,7 +6,7 @@ The module sets up the owner, an API key and the whole config file from your Nix
 
 The in-app updater is built out (`noupdater`), and the module sets `HOLYARRS_UPDATES=off` in case you swap the package, so the program that runs is always the one Nix built. See [Going back a version](#going-back-a-version) before you roll back: a newer release may have changed the database.
 
-Packaged version: **1.4.1**.
+Packaged version: **1.4.4**.
 
 ## Use it
 
@@ -69,7 +69,7 @@ Then open `http://your-server:6262` and sign in as `admin`, or call the API with
 curl -H "X-Api-Key: $(cat /run/secrets/holyarrs-api-key)" http://your-server:6262/api/v1/auth/me
 ```
 
-Check the `kind` values and every other key of `settings` against [Set up from a config file](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/config-file.md); HolyArrs logs each line it adds, changes or refuses with `config file:` in front (`journalctl -u holyarrs`).
+Check the `kind` values and every other key of `settings` against [Set up from a config file](https://github.com/HolyArrs/holyarrs/blob/1.4.4/docs/run/config-file.md); HolyArrs logs each line it adds, changes or refuses with `config file:` in front (`journalctl -u holyarrs`).
 
 ## Secrets
 
@@ -158,7 +158,7 @@ sudo holyarrs-cli restore -pre-update   # the newest pre-update copy this older 
 sudo systemctl start holyarrs
 ```
 
-Anything changed since that update is not in the copy; the newer data moves to `backups/before-restore-<time>/`, so nothing is lost. See [Updates](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/updates.md) and [Backups](https://github.com/HolyArrs/holyarrs/blob/1.4.1/docs/run/backups.md).
+Anything changed since that update is not in the copy; the newer data moves to `backups/before-restore-<time>/`, so nothing is lost. See [Updates](https://github.com/HolyArrs/holyarrs/blob/1.4.4/docs/run/updates.md) and [Backups](https://github.com/HolyArrs/holyarrs/blob/1.4.4/docs/run/backups.md).
 
 ## The service
 
