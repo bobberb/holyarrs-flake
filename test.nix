@@ -37,7 +37,7 @@ in
       environment.etc."holyarrs/owner".mode = "0400";
       environment.etc."holyarrs/api-key".text = "${key1}\n";
       environment.etc."holyarrs/api-key".mode = "0400";
-      # Secrets the config file reads: one through credentials and from_file,
+      # Secrets the config file reads: one through credentials and from_credential,
       # one through environmentFiles and from_env. Both root-only.
       environment.etc."holyarrs/qbit".text = "qbit-password\n";
       environment.etc."holyarrs/qbit".mode = "0400";
@@ -74,7 +74,7 @@ in
               kind = "qbittorrent";
               url = "http://127.0.0.1:8080";
               username = "admin";
-              secret.from_file = "/run/credentials/holyarrs.service/qbit";
+              secret.from_credential = "qbit";
               allow_local_network = true;
             }
           ];

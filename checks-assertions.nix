@@ -69,6 +69,37 @@ let
     (expect "credential name taken" { credentials.api_key = "/run/x"; } [
       "services.holyarrs: the credentials names api_key and config.yaml are taken by the module."
     ])
+    (expect "undeclared credential" {
+      settings.downloaders = [ { secret.from_credential = "missing"; } ];
+    } [
+      ''services.holyarrs.settings.downloaders[0].secret: from_credential names "missing", which is not declared in services.holyarrs.credentials.''
+    ])
+    (expect "empty credential reference" {
+      settings.sources = [ { api_key.from_credential = ""; } ];
+    } [ "services.holyarrs.settings.sources[0].api_key: from_credential must be a non-empty credential name." ])
+    (expect "non-string credential reference" {
+      settings.settings.proxy.password.from_credential = 42;
+    } [ "services.holyarrs.settings.settings.proxy.password: from_credential must be a non-empty credential name." ])
+    (expect "credential mixed with other sources" {
+      credentials.qbit = "/run/qbit";
+      settings.downloaders = [
+        {
+          secret = {
+            from_credential = "qbit";
+            from_file = "/run/other";
+          };
+        }
+        {
+          secret = {
+            from_credential = "qbit";
+            from_env = "PASSWORD";
+          };
+        }
+      ];
+    } [
+      "services.holyarrs.settings.downloaders[0].secret: from_credential must be the only key."
+      "services.holyarrs.settings.downloaders[1].secret: from_credential must be the only key."
+    ])
     (expect "updates in environment" { environment.HOLYARRS_UPDATES = "auto"; } [
       "services.holyarrs: HOLYARRS_UPDATES is always off here, since Nix owns the version; remove it from environment."
     ])
@@ -173,6 +204,40 @@ assert lib.hasInfix "version: 1" (
       settings.library_folders = [ ];
     }).environment.HOLYARRS_CONFIG_FILE
 );
+# Named references produce exactly the same YAML as explicit service paths.
+assert
+  let
+    generated = svcOf {
+      credentials = {
+        qbit = "/run/secrets/password";
+        indexer = "/run/secrets/key";
+      };
+      settings = {
+        downloaders = [
+          {
+            name = "Torrent";
+            secret.from_credential = "qbit";
+          }
+          { secret.from_file = "/run/direct"; }
+          { secret.from_env = "OTHER_PASSWORD"; }
+        ];
+        sources = [ { api_key.from_credential = "indexer"; } ];
+      };
+    };
+    expected = (pkgs.formats.yaml { }).generate "holyarrs.yaml" {
+      version = 1;
+      downloaders = [
+        {
+          name = "Torrent";
+          secret.from_file = "/run/credentials/holyarrs.service/qbit";
+        }
+        { secret.from_file = "/run/direct"; }
+        { secret.from_env = "OTHER_PASSWORD"; }
+      ];
+      sources = [ { api_key.from_file = "/run/credentials/holyarrs.service/indexer"; } ];
+    };
+  in
+  builtins.readFile generated.environment.HOLYARRS_CONFIG_FILE == builtins.readFile expected;
 # Updates are off, and the user may not turn them on.
 assert env.HOLYARRS_UPDATES == "off";
 # A % in an owner name is not a systemd specifier.

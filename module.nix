@@ -15,11 +15,58 @@ let
     absolute = true;
   };
 
+  # HolyArrs accepts a one-key from_file reference anywhere in a config
+  # entry, including nested lists. Only the path belongs in the store.
+  resolveCredentials =
+    path: value:
+    if builtins.isList value then
+      let
+        items = lib.imap0 (i: resolveCredentials "${path}[${toString i}]") value;
+      in
+      {
+        value = map (item: item.value) items;
+        assertions = lib.concatMap (item: item.assertions) items;
+      }
+    else if !builtins.isAttrs value || lib.isDerivation value then
+      {
+        inherit value;
+        assertions = [ ];
+      }
+    else if value ? from_credential then
+      let
+        name = value.from_credential;
+        error =
+          if builtins.attrNames value != [ "from_credential" ] then
+            "from_credential must be the only key."
+          else if !builtins.isString name || name == "" then
+            "from_credential must be a non-empty credential name."
+          else if !builtins.hasAttr name cfg.credentials then
+            "from_credential names ${builtins.toJSON name}, which is not declared in services.holyarrs.credentials."
+          else
+            null;
+      in
+      {
+        value = if error == null then { from_file = "${credDir}/${name}"; } else value;
+        assertions = lib.optional (error != null) {
+          assertion = false;
+          message = "services.holyarrs.${path}: ${error}";
+        };
+      }
+    else
+      let
+        fields = lib.mapAttrs (key: resolveCredentials "${path}.${key}") value;
+      in
+      {
+        value = lib.mapAttrs (_: field: field.value) fields;
+        assertions = lib.concatMap (field: field.assertions) (lib.attrValues fields);
+      };
+  settings = resolveCredentials "settings" cfg.settings;
+
   configFile =
     if cfg.configFile != null then
       cfg.configFile
     else if cfg.settings != { } then
-      yaml.generate "holyarrs.yaml" ({ version = 1; } // cfg.settings)
+      yaml.generate "holyarrs.yaml" ({ version = 1; } // settings.value)
     else
       null;
 
@@ -279,7 +326,7 @@ in
             kind = "qbittorrent";
             url = "http://127.0.0.1:8080";
             username = "admin";
-            secret.from_file = "/run/credentials/holyarrs.service/qbittorrent";
+            secret.from_credential = "qbittorrent";
             allow_local_network = true;
           }];
         }
@@ -287,9 +334,11 @@ in
       description = ''
         The HolyArrs config file as Nix, applied at every start. It ends up
         in the Nix store, so keep secrets out of it: write
-        `{ from_file = "/run/credentials/holyarrs.service/<name>"; }` with
-        {option}`services.holyarrs.credentials`, or `{ from_env = "NAME"; }`
-        with {option}`services.holyarrs.environmentFiles`. Needs an owner. See
+        `{ from_credential = "qbittorrent"; }` to use a file declared in
+        {option}`services.holyarrs.credentials`. The module writes a `from_file`
+        reference in the YAML. You can also use `from_file` directly or
+        `{ from_env = "NAME"; }` with {option}`services.holyarrs.environmentFiles`.
+        Needs an owner. See
         <https://github.com/HolyArrs/holyarrs/blob/main/docs/run/config-file.md>.
       '';
     };
@@ -343,8 +392,8 @@ in
         qbittorrent = "/run/secrets/qbittorrent";
       };
       description = ''
-        Root-owned secret files to hand to HolyArrs, for `from_file` in
-        {option}`services.holyarrs.settings`. Each one shows up as
+        Root-owned secret files to hand to HolyArrs by name, for
+        `from_credential` in {option}`services.holyarrs.settings`. Each one shows up as
         `/run/credentials/holyarrs.service/<name>`. A missing file stops the
         start.
       '';
@@ -410,7 +459,7 @@ in
         assertion = !(cfg.configFile != null && cfg.settings != { });
         message = "services.holyarrs: set settings or configFile, not both.";
       }
-    ];
+    ] ++ settings.assertions;
 
     # An owner made in the browser is fine for these, so they only warn: on a
     # fresh install without ownerName, the key or config file stops the start

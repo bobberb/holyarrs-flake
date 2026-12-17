@@ -54,7 +54,7 @@ Packaged version: **1.4.1**.
         kind = "qbittorrent";
         url = "http://127.0.0.1:8080";
         username = "admin";
-        secret.from_file = "/run/credentials/holyarrs.service/qbittorrent";
+        secret.from_credential = "qbittorrent";
         allow_local_network = true;
       }];
     };
@@ -87,10 +87,13 @@ echo "hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 
 Keep other secrets out of `settings`, since it ends up in the Nix store. Point at them instead:
 
-- `{ from_file = "/run/credentials/holyarrs.service/<name>"; }` with `credentials.<name> = "/run/secrets/x";`, or
+- `{ from_credential = "qbittorrent"; }` with `credentials.qbittorrent = "/run/secrets/qbittorrent";` for a file that may be owned by root;
+- `{ from_file = "/run/secrets/x"; }` for a file the service user can read; or
 - `{ from_env = "NAME"; }` with `environmentFiles = [ "/run/secrets/holyarrs.env" ];`.
 
-A `from_file` path outside `/run/credentials` is read by the `holyarrs` user, so it must be readable by it.
+Use `from_credential` only in Nix `settings`, anywhere HolyArrs accepts `from_file`, such as a Downloader's `secret` or a Source's `api_key`. It must be the only key in that value. The name refers to an entry in `credentials` and need not match the Downloader or Source name.
+
+In the example above, the module writes `from_file: /run/credentials/holyarrs.service/qbittorrent` in the generated YAML. It leaves direct `from_file` paths and external YAML supplied through `configFile` unchanged.
 
 What each start does:
 
@@ -120,7 +123,7 @@ What each start does:
 | `ownerExists` | `false` | Set once an owner exists that was made in the browser, to drop the warnings about a key or config file without `ownerName`. On a fresh install a key or config file without an owner replaces the setup wizard with an error page, so make the owner before adding them. |
 | `environment` | `{ }` | Other variables, such as `TZ` or `HOLYARRS_TRUSTED_PROXIES`. Not `HOLYARRS_PORT` or `HOLYARRS_ADDR`: use `port` and `listenAddress`. Not `HOLYARRS_UPDATES`: it is always `off`. |
 | `environmentFiles` | `[ ]` | `NAME=value` files, for `from_env`. Read by systemd as root. |
-| `credentials` | `{ }` | Root-owned secret files, at `/run/credentials/holyarrs.service/<name>`, for `from_file`. |
+| `credentials` | `{ }` | Files for `from_credential`, available at `/run/credentials/holyarrs.service/<name>`. |
 
 Wrong combinations stop `nixos-rebuild` with a message that names the options; risky ones warn.
 
@@ -177,7 +180,7 @@ This runs:
 - `checks.<system>.assertions`: every wrong option combination fails or warns with its message, and the service gets the right credentials, variables, restart policy and listen address (IPv6 too). No VM.
 - `checks.<system>.nixos`: two VMs. One boots from a root-only `configFile` outside the store. The other boots with root-owned secrets and checks that:
   - the owner is made with no browser, the key works and a wrong one gets 401;
-  - the `settings` Library folders, a Downloader whose password comes through `credentials` and `from_file`, and a Source whose key comes through `environmentFiles` and `from_env` all exist;
+  - the `settings` Library folders, a Downloader whose password comes through `credentials` and `from_credential`, and a Source whose key comes through `environmentFiles` and `from_env` all exist;
   - the service runs as `holyarrs` and holds its cgroup, and the app reports plugins can run with the file lock, the network lock and the caps;
   - a plugin's Landlock sandbox can read the CA bundle, and cannot without this module's copy;
   - the in-app updater reports off and locked (the `noupdater` build; that the module also sets `HOLYARRS_UPDATES=off` is an eval check);
