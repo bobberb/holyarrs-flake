@@ -1,1 +1,1 @@
-{"author":{"id":"09254500354cf973d065c547a0e572971a020efbb35abdc614ebc64eeafdd581"},"ops":[{"type":3,"timestamp":1797524572,"nonce":"aMpdsMomqy6vRTAIN7fSqxMk08w=","message":"Updated the package and README to 1.4.4. ./update.sh 1.4.4 built the release and nix flake check -L passed package, assertion and two-VM checks on x86_64-linux. aarch64-linux was not run.","files":null}]}
+{"author":{"id":"09254500354cf973d065c547a0e572971a020efbb35abdc614ebc64eeafdd581"},"ops":[{"type":4,"timestamp":1797524572,"nonce":"L+a5YPy2V47t21qACFe0YeLu/xY=","status":2}]}
