@@ -1,0 +1,1 @@
+{"author":{"id":"09254500354cf973d065c547a0e572971a020efbb35abdc614ebc64eeafdd581"},"ops":[{"type":1,"timestamp":1797826629,"nonce":"EL3rfGgxhFGOKE8gvaWBZqbSu0Q=","title":"Package HolyArrs 1.4.12","message":"Refresh the HolyArrs source and dependencies and release links. Build the release and run package, assertion and NixOS VM checks.","files":null}]}
