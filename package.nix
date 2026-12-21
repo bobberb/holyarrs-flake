@@ -10,13 +10,13 @@
 }:
 
 let
-  version = "1.4.4";
+  version = "1.4.12";
 
   src = fetchFromGitHub {
     owner = "HolyArrs";
     repo = "holyarrs";
     tag = version;
-    hash = "sha256-5kRUQB0tC8tFwGSYBd5IsaXvA/qteoSVjT00xDaXLXQ=";
+    hash = "sha256-m1wbyn+JL+HHzJfcAnXJyzGHkvcNB4vX6V++5o+1cU4=";
   };
 
   # go.mod asks for 1.27.5. Go would otherwise try to download that toolchain,
@@ -43,7 +43,7 @@ let
     npmDeps = fetchNpmDeps {
       name = "holyarrs-web-${version}-npm-deps";
       src = "${src}/app/frontend";
-      hash = "sha256-AQI0ebBc8mTcxukR8y222+3KG0xk4Hu0w8PFDdatktc=";
+      hash = "sha256-yUaFA4Bfc8Udk9x8nn8e9tbJI6umxwP1uIgKIiwYejI=";
     };
     # No dependency's install scripts run, as with the Dockerfile's
     # `npm ci --ignore-scripts`; npm ci here already skips them, and this
